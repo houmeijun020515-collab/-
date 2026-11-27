@@ -86,7 +86,10 @@ export default defineConfig(({command}) => {
     base: "/houmeijun020515-collab/",
     plugins: [
       react(),
-      tailwindcss(),
+      tailwind(),
+    ],
+  }
+})
       singleFileIndexPlugin(),
     ],
     build: {
