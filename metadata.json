@@ -1,0 +1,6 @@
+{
+  "name": "Lumière Noël — 手势控制 3D 粒子照片圣诞树",
+  "description": "结合 Three.js、GLSL 着色器、InstancedMesh 与 MediaPipe Hands 手势识别的 3D 粒子与照片云圣诞树交互系统。",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}
