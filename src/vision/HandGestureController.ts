@@ -51,6 +51,48 @@ export class HandGestureController {
     this.overlayCanvas = canvas;
   }
 
+  private async createLandmarkerWithDelegate(
+    vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>,
+    delegate: 'GPU' | 'CPU',
+  ): Promise<HandLandmarker> {
+    return HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath:
+          'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate,
+      },
+      runningMode: 'VIDEO',
+      numHands: 1,
+      minHandDetectionConfidence: 0.55,
+      minHandPresenceConfidence: 0.55,
+      minTrackingConfidence: 0.55,
+    });
+  }
+
+  private formatStartError(err: unknown): string {
+    if (err instanceof DOMException) {
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        return '摄像头权限被拒绝：请点击浏览器地址栏左侧的摄像头/权限图标允许访问摄像头后重试。';
+      }
+      if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        return '未检测到可用摄像头设备，请确认摄像头已连接。';
+      }
+      if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        return '摄像头正被其他程序占用，请关闭占用摄像头的软件后重试。';
+      }
+      if (err.name === 'SecurityError') {
+        return '当前环境受浏览器安全策略限制，请在 HTTPS 页面或允许摄像头的标签页中打开后重试。';
+      }
+    }
+    if (err instanceof Error && err.message) {
+      if (/fetch|network|failed to load|model|wasm/i.test(err.message)) {
+        return '手势模型加载失败，请检查网络连接（需可访问 MediaPipe 模型资源）后重试。';
+      }
+      return err.message;
+    }
+    return '无法初始化摄像头或 MediaPipe 手势模型，请检查权限或网络连接。';
+  }
+
   public async start(): Promise<void> {
     if (this.running) return;
     try {
@@ -75,41 +117,49 @@ export class HandGestureController {
       await this.video.play();
 
       if (!this.handLandmarker) {
-        let wasmBase = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+        const wasmCandidates: string[] = [];
         if (window.location.protocol !== 'file:') {
           try {
-            const probe = await fetch('/mediapipe-wasm/vision_wasm_internal.js', { method: 'HEAD' });
-            if (probe.ok) {
-              wasmBase = '/mediapipe-wasm';
+            const probe = await fetch('./mediapipe-wasm/vision_wasm_internal.js', { method: 'HEAD' });
+            const ctype = probe.headers.get('content-type') || '';
+            if (probe.ok && !ctype.includes('text/html')) {
+              wasmCandidates.push('./mediapipe-wasm');
             }
           } catch {
-            // Standalone single-file hosting without local /mediapipe-wasm uses CDN fallback
+            // Standalone single-file hosting without local ./mediapipe-wasm uses CDN fallback
           }
         }
-        const vision = await FilesetResolver.forVisionTasks(wasmBase);
-        this.handLandmarker = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath:
-              'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-          minHandDetectionConfidence: 0.55,
-          minHandPresenceConfidence: 0.55,
-          minTrackingConfidence: 0.55,
-        });
+        wasmCandidates.push(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm',
+          'https://unpkg.com/@mediapipe/tasks-vision@1.2.3/wasm',
+        );
+
+        let vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>> | null = null;
+        let lastErr: unknown = null;
+        for (const base of wasmCandidates) {
+          try {
+            vision = await FilesetResolver.forVisionTasks(base);
+            break;
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        if (!vision) {
+          throw lastErr ?? new Error('MediaPipe WASM 加载失败');
+        }
+
+        try {
+          this.handLandmarker = await this.createLandmarkerWithDelegate(vision, 'GPU');
+        } catch {
+          this.handLandmarker = await this.createLandmarkerWithDelegate(vision, 'CPU');
+        }
       }
 
       this.running = true;
       this.hasPreviousPalm = false;
       this.loop();
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : '无法初始化摄像头或 MediaPipe 手势模型，请检查权限或网络连接。';
-      this.onError(msg);
+      this.onError(this.formatStartError(err));
       this.stop();
     }
   }
@@ -120,30 +170,36 @@ export class HandGestureController {
     if (
       this.handLandmarker &&
       this.video.readyState >= 2 &&
+      this.video.videoWidth > 0 &&
+      this.video.videoHeight > 0 &&
       this.video.currentTime !== this.lastVideoTime
     ) {
       this.lastVideoTime = this.video.currentTime;
       const nowMs = performance.now();
-      const result = this.handLandmarker.detectForVideo(this.video, nowMs);
+      try {
+        const result = this.handLandmarker.detectForVideo(this.video, nowMs);
 
-      if (result.landmarks && result.landmarks.length > 0) {
-        const landmarks = result.landmarks[0];
-        this.processLandmarks(landmarks);
-      } else {
-        this.hasPreviousPalm = false;
-        this.candidateGesture = 'NONE';
-        this.candidateStreak = 0;
-        this.confirmedGesture = 'NONE';
-        this.clearOverlay();
-        this.onUpdate({
-          detected: false,
-          gesture: 'NONE',
-          pointerX: this.smoothedX,
-          pointerY: this.smoothedY,
-          deltaX: 0,
-          deltaY: 0,
-          pinchStrength: 0,
-        });
+        if (result.landmarks && result.landmarks.length > 0) {
+          const landmarks = result.landmarks[0];
+          this.processLandmarks(landmarks);
+        } else {
+          this.hasPreviousPalm = false;
+          this.candidateGesture = 'NONE';
+          this.candidateStreak = 0;
+          this.confirmedGesture = 'NONE';
+          this.clearOverlay();
+          this.onUpdate({
+            detected: false,
+            gesture: 'NONE',
+            pointerX: this.smoothedX,
+            pointerY: this.smoothedY,
+            deltaX: 0,
+            deltaY: 0,
+            pinchStrength: 0,
+          });
+        }
+      } catch {
+        // Ignore transient video frame decode errors
       }
     }
 

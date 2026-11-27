@@ -2,11 +2,14 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'url';
 import {defineConfig, type Plugin} from 'vite';
 
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+
 function singleFileIndexPlugin(): Plugin {
-  const entryHtmlPath = path.resolve(__dirname, 'src/app.html');
-  const rootIndexPath = path.resolve(__dirname, 'index.html');
+  const entryHtmlPath = path.resolve(currentDir, 'src/app.html');
+  const rootIndexPath = path.resolve(currentDir, 'index.html');
 
   return {
     name: 'single-file-index',
@@ -52,22 +55,25 @@ function singleFileIndexPlugin(): Plugin {
         htmlSource = fs.readFileSync(entryHtmlPath, 'utf-8');
       }
 
-      // Strip local bundled script/stylesheet tags and inline CSS + JS into a single standalone index.html
+      // Strip all local bundled script/stylesheet/modulepreload tags (including ../assets/*) while keeping external CDNs (e.g. Google Fonts)
       let singleHtml = htmlSource
-        .replace(/<script\b[^>]*src=["'][^"']+["'][^>]*><\/script>\s*/gi, '')
-        .replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["'](?:\.?\/)?assets\/[^"']+["'][^>]*\/?>\s*/gi, '')
-        .replace(/<link\b[^>]*rel=["']modulepreload["'][^>]*\/?>\s*/gi, '');
+        .replace(/<script\b[^>]*\bsrc=["'][^"']+["'][^>]*>\s*<\/script>\s*/gi, '')
+        .replace(
+          /<link\b(?=[^>]*\brel=["']stylesheet["'])(?=[^>]*\bhref=["'](?!https?:\/\/|data:)[^"']+["'])[^>]*\/?>\s*/gi,
+          '',
+        )
+        .replace(/<link\b[^>]*\brel=["']modulepreload["'][^>]*\/?>\s*/gi, '');
 
       const safeCss = cssParts.join('\n').replace(/<\/style>/gi, '<\\/style>');
       const safeJs = entryJs.replace(/<\/(script)/gi, '<\\/$1');
 
       if (safeCss) {
-        singleHtml = singleHtml.replace('</head>', `  <style>\n${safeCss}\n  </style>\n  </head>`);
+        singleHtml = singleHtml.replace('</head>', () => `  <style>\n${safeCss}\n  </style>\n  </head>`);
       }
 
       singleHtml = singleHtml.replace(
         '</body>',
-        `  <script>\n${safeJs}\n  </script>\n  </body>`,
+        () => `  <script>\n${safeJs}\n  </script>\n  </body>`,
       );
 
       this.emitFile({
@@ -83,13 +89,10 @@ function singleFileIndexPlugin(): Plugin {
 
 export default defineConfig(({command}) => {
   return {
-    base: "/houmeijun020515-collab/",
+    base: './',
     plugins: [
       react(),
-      tailwind(),
-    ],
-  }
-})
+      tailwindcss(),
       singleFileIndexPlugin(),
     ],
     build: {
@@ -97,17 +100,16 @@ export default defineConfig(({command}) => {
       assetsInlineLimit: 100_000_000,
       rollupOptions: command === 'build'
         ? {
-            input: path.resolve(__dirname, 'src/app.html'),
+            input: path.resolve(currentDir, 'src/app.html'),
             output: {
               format: 'iife',
-              inlineDynamicImports: true,
             },
           }
         : undefined,
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(currentDir, '.'),
       },
     },
     server: {
