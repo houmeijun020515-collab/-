@@ -83,7 +83,7 @@ function singleFileIndexPlugin(): Plugin {
 
 export default defineConfig(({command}) => {
   return {
-    base: './',
+    base: "/houmeijun020515-collab/",
     plugins: [
       react(),
       tailwindcss(),
